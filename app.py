@@ -57,7 +57,40 @@ def rate_limit():
     return None
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()              # ffmpeg otomatik gelir, ayrıca kurmaya gerek yok
 
-INSTAGRAM_RE = re.compile(r"^https?://(www\.)?(instagram\.com|instagr\.am)/", re.I)
+INSTAGRAM_RE = re.compile(r"^https?://([\w-]+\.)?(instagram\.com|instagr\.am)/", re.I)
+URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.I)
+MEDIA_RE = re.compile(r"/(?:[\w.]+/)?(p|reel|reels|tv)/([\w-]+)", re.I)
+
+
+def normalize_url(raw):
+    """Telefondan kopyalanan her türlü linki temiz bir gönderi linkine çevirir.
+    Örn: instagram.com/share/reel/XYZ, ...?igsh=..., m.instagram.com, kullanıcı/reel/ID,
+    ya da 'Şu videoya bak: https://...' gibi metin içindeki linkler."""
+    raw = (raw or "").strip()
+    m = URL_IN_TEXT_RE.search(raw)
+    if m:
+        raw = m.group(0)
+    if not INSTAGRAM_RE.match(raw):
+        return None
+
+    # /share/ kısa linkleri gerçek gönderi linkine yönlendirir -> takip et
+    if "/share/" in raw:
+        try:
+            import urllib.request
+            from urllib.parse import parse_qs, unquote, urlparse
+            req = urllib.request.Request(raw, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                final = resp.geturl()
+            nxt = parse_qs(urlparse(final).query).get("next")  # giriş sayfasına düştüyse
+            raw = "https://www.instagram.com" + unquote(nxt[0]) if nxt else final
+        except Exception:
+            pass
+
+    m = MEDIA_RE.search(raw.split("?")[0])
+    if m:
+        kind = {"reels": "reel"}.get(m.group(1).lower(), m.group(1).lower())
+        return f"https://www.instagram.com/{kind}/{m.group(2)}/"
+    return raw.split("?")[0]
 
 
 def ydl_opts(extra=None):
@@ -145,8 +178,8 @@ def index():
 
 @app.post("/api/info")
 def info():
-    url = (request.json or {}).get("url", "").strip()
-    if not INSTAGRAM_RE.match(url):
+    url = normalize_url((request.json or {}).get("url", ""))
+    if not url:
         return jsonify(error="Lütfen geçerli bir Instagram linki girin."), 400
     try:
         with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
@@ -154,8 +187,8 @@ def info():
     except yt_dlp.utils.DownloadError as e:
         msg = str(e)
         if "login" in msg.lower() or "cookie" in msg.lower() or "rate" in msg.lower():
-            msg = ("Instagram bu video için giriş istiyor. Proje klasörüne cookies.txt "
-                   "dosyası ekleyin (README'ye bakın).")
+            msg = ("Instagram bu video için giriş istiyor. Video gizli bir hesaba ait olabilir "
+                   "ya da Instagram sunucuyu geçici olarak engelliyor olabilir. Biraz sonra tekrar deneyin.")
         return jsonify(error=msg), 400
 
     # Carousel (çoklu gönderi) ise her videoyu ayrı listele

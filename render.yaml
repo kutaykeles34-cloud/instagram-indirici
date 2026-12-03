@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: instagram-indirici
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: RATE_LIMIT
+        value: "20"
+      - key: IG_COOKIES
+        sync: false

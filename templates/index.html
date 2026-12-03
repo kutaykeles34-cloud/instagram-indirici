@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instagram Video İndirici</title>
+<style>
+  :root{--bg:#0f0f14;--card:#1a1a23;--line:#2a2a36;--text:#f2f2f5;--muted:#9a9aab;
+        --grad:linear-gradient(45deg,#feda75,#fa7e1e,#d62976,#962fbf,#4f5bd5)}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+  header{background:var(--grad);padding:48px 16px 90px;text-align:center}
+  header h1{margin:0 0 8px;font-size:clamp(26px,5vw,40px)}
+  header p{margin:0;opacity:.9}
+  main{max-width:760px;margin:-60px auto 40px;padding:0 16px}
+  .box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 10px 30px #0006}
+  form{display:flex;gap:10px;flex-wrap:wrap}
+  input{flex:1 1 300px;padding:15px 16px;border-radius:12px;border:1px solid var(--line);background:#0f0f14;color:var(--text);font-size:16px;outline:none}
+  input:focus{border-color:#d62976}
+  button{cursor:pointer;border:0;border-radius:12px;font-weight:600;font-size:15px}
+  .btn-main{padding:15px 26px;background:var(--grad);color:#fff}
+  .btn-paste{padding:15px 18px;background:#2a2a36;color:var(--text)}
+  button:disabled{opacity:.5;cursor:wait}
+  .msg{margin-top:14px;color:#ff6b81;display:none}
+  .loader{display:none;margin:24px auto 0;width:38px;height:38px;border:4px solid #333;border-top-color:#d62976;border-radius:50%;animation:s 1s linear infinite}
+  @keyframes s{to{transform:rotate(360deg)}}
+  .item{display:flex;gap:18px;margin-top:20px;flex-wrap:wrap}
+  .thumb{width:200px;max-width:100%;aspect-ratio:9/16;object-fit:cover;border-radius:12px;background:#000}
+  .info{flex:1 1 260px;min-width:0}
+  .info h3{margin:0 0 4px;font-size:17px;overflow-wrap:anywhere}
+  .meta{color:var(--muted);font-size:14px;margin-bottom:14px}
+  .q{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
+  .q b{font-size:16px}.q span{color:var(--muted);font-size:13px}
+  .badge{display:inline-block;font-size:11px;padding:2px 6px;border-radius:6px;background:var(--grad);margin-left:6px;vertical-align:middle;color:#fff!important}
+  .dl{padding:9px 16px;background:var(--grad);color:#fff;white-space:nowrap;text-decoration:none;border-radius:10px;font-weight:600;font-size:14px}
+  .dl.audio{background:#2a2a36}
+  .dl.busy{opacity:.6;pointer-events:none}
+  footer{text-align:center;color:var(--muted);font-size:13px;padding:20px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Instagram Video İndirici</h1>
+  <p>Reels, gönderi ve IGTV videolarını yüklendiği en yüksek kalitede indir — 4K, 1080p, 720p, 360p</p>
+</header>
+
+<main>
+  <div class="box">
+    <form id="f">
+      <input id="url" type="url" placeholder="Instagram linkini buraya yapıştır..." required>
+      <button type="button" class="btn-paste" id="paste">Yapıştır</button>
+      <button class="btn-main" id="go">İndir</button>
+    </form>
+    <div class="msg" id="msg"></div>
+    <div class="loader" id="loader"></div>
+    <div id="result"></div>
+  </div>
+</main>
+<footer>Ücretsiz • Kayıt gerektirmez • Videolar sunucuda saklanmaz<br>Yalnızca kendi içeriklerinizi veya indirme izniniz olan videoları indirin.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmtSize = b => !b ? "" : b > 1e9 ? (b/1e9).toFixed(2)+" GB" : (b/1e6).toFixed(1)+" MB";
+const fmtDur = s => !s ? "" : Math.floor(s/60)+":"+String(Math.round(s%60)).padStart(2,"0");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+$("paste").onclick = async () => {
+  try { $("url").value = await navigator.clipboard.readText(); } catch { $("url").focus(); }
+};
+
+$("f").onsubmit = async e => {
+  e.preventDefault();
+  $("msg").style.display = "none"; $("result").innerHTML = "";
+  $("loader").style.display = "block"; $("go").disabled = true;
+  try {
+    const r = await fetch("/api/info", {method:"POST", headers:{"Content-Type":"application/json"},
+                                         body: JSON.stringify({url: $("url").value})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Bir hata oluştu");
+    render(d.items);
+  } catch (err) {
+    $("msg").textContent = err.message; $("msg").style.display = "block";
+  } finally {
+    $("loader").style.display = "none"; $("go").disabled = false;
+  }
+};
+
+function dlLink(it, params) {
+  const p = new URLSearchParams({url: it.webpage_url, ...params});
+  if (it.playlist_item) p.set("item", it.playlist_item);
+  return "/api/download?" + p;
+}
+
+function render(items) {
+  $("result").innerHTML = items.map(it => `
+    <div class="item">
+      <img class="thumb" src="${esc(it.thumbnail)}" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">
+      <div class="info">
+        <h3>${it.index ? "#"+it.index+" · " : ""}${esc(it.title)}</h3>
+        <div class="meta">${esc(it.uploader ? "@"+it.uploader : "")} ${it.duration ? " · "+fmtDur(it.duration) : ""}</div>
+        ${it.qualities.map((q,i) => `
+          <div class="q">
+            <div><b>${esc(q.label)}</b>${i===0 ? '<span class="badge">En yüksek</span>' : ""}
+              <br><span>MP4 · ${esc(q.resolution)} ${q.size ? "· ~"+fmtSize(q.size) : ""}</span></div>
+            <a class="dl" href="${dlLink(it,{format:q.format})}">İndir ${esc(q.label)}</a>
+          </div>`).join("")}
+        ${it.audio ? `
+          <div class="q"><div><b>Sadece Ses</b><br><span>M4A</span></div>
+            <a class="dl audio" href="${dlLink(it,{audio:1})}">Sesi İndir</a></div>` : ""}
+      </div>
+    </div>`).join("");
+
+  // İndirme hazırlanırken butonu "Hazırlanıyor..." yap
+  document.querySelectorAll(".dl").forEach(a => a.addEventListener("click", () => {
+    const t = a.textContent; a.textContent = "Hazırlanıyor..."; a.classList.add("busy");
+    setTimeout(() => { a.textContent = t; a.classList.remove("busy"); }, 8000);
+  }));
+}
+</script>
+</body>
+</html>

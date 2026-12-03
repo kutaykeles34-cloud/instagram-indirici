@@ -1,0 +1,246 @@
+"""
+Instagram Video İndirici
+------------------------
+Instagram gönderi / reels / IGTV linkinden videonun yüklendiği tüm kalite
+seçeneklerini (4K, 2K, 1080p, 720p, 480p, 360p ...) listeler ve seçilen
+kalitede MP4 olarak indirir.
+
+Çalıştırma:  python app.py   ->  http://127.0.0.1:5000
+"""
+
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from collections import defaultdict, deque
+
+import imageio_ffmpeg
+import yt_dlp
+from flask import Flask, jsonify, render_template, request, send_file, after_this_request
+
+app = Flask(__name__)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+COOKIE_FILE = os.path.join(BASE_DIR, "cookies.txt")  # isteğe bağlı (özel/giriş isteyen videolar için)
+
+# Sunucuda dosya yerine ortam değişkeniyle de çerez verilebilir (IG_COOKIES = cookies.txt içeriği)
+if os.environ.get("IG_COOKIES") and not os.path.isfile(COOKIE_FILE):
+    COOKIE_FILE = os.path.join(tempfile.gettempdir(), "ig_cookies.txt")
+    with open(COOKIE_FILE, "w", encoding="utf-8") as fh:
+        fh.write(os.environ["IG_COOKIES"].replace("\\n", "\n").replace("\\t", "\t"))
+
+# Basit hız sınırı: aynı IP dakikada en fazla RATE_LIMIT istek (varsayılan 20)
+RATE_LIMIT = int(os.environ.get("RATE_LIMIT", "20"))
+_hits = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def client_ip():
+    fwd = request.headers.get("X-Forwarded-For", "")
+    return fwd.split(",")[0].strip() or request.remote_addr or "?"
+
+
+@app.before_request
+def rate_limit():
+    if not request.path.startswith("/api/"):
+        return None
+    now, ip = time.time(), client_ip()
+    with _hits_lock:
+        q = _hits[ip]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= RATE_LIMIT:
+            return jsonify(error="Çok fazla istek gönderdiniz, lütfen 1 dakika sonra tekrar deneyin."), 429
+        q.append(now)
+    return None
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()              # ffmpeg otomatik gelir, ayrıca kurmaya gerek yok
+
+INSTAGRAM_RE = re.compile(r"^https?://(www\.)?(instagram\.com|instagr\.am)/", re.I)
+
+
+def ydl_opts(extra=None):
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": False,
+        "ffmpeg_location": FFMPEG,
+        "socket_timeout": 30,
+        "max_filesize": int(os.environ.get("MAX_FILESIZE_MB", "1024")) * 1024 * 1024,
+    }
+    if os.path.isfile(COOKIE_FILE):
+        opts["cookiefile"] = COOKIE_FILE
+    if extra:
+        opts.update(extra)
+    return opts
+
+
+def quality_label(short_side):
+    """Videonun kısa kenarına göre etiket (dikey 1080x1920 video = 1080p)."""
+    if short_side >= 2160:
+        return "4K"
+    if short_side >= 1440:
+        return "2K"
+    return f"{short_side}p"
+
+
+def build_qualities(entry):
+    """Bir video için kalite listesini çıkarır: her çözünürlükten en iyi format."""
+    best_per_res = {}
+    for f in entry.get("formats") or []:
+        w, h = f.get("width"), f.get("height")
+        if not h or f.get("vcodec") == "none":
+            continue
+        short = min(w, h) if w else h
+        score = (f.get("tbr") or 0, f.get("filesize") or f.get("filesize_approx") or 0)
+        cur = best_per_res.get(short)
+        if cur is None or score > cur["_score"]:
+            best_per_res[short] = {
+                "format_id": f["format_id"],
+                "has_audio": f.get("acodec") not in (None, "none"),
+                "width": w,
+                "height": h,
+                "size": f.get("filesize") or f.get("filesize_approx"),
+                "_score": score,
+            }
+
+    # Tek formatlı (format listesi olmayan) videolar
+    if not best_per_res and entry.get("url") and entry.get("height"):
+        w, h = entry.get("width"), entry["height"]
+        short = min(w, h) if w else h
+        best_per_res[short] = {"format_id": entry.get("format_id") or "best", "has_audio": True,
+                               "width": w, "height": h, "size": entry.get("filesize"), "_score": 0}
+
+    has_audio_track = any(
+        f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
+        for f in entry.get("formats") or []
+    )
+
+    result = []
+    for short in sorted(best_per_res, reverse=True):
+        q = best_per_res[short]
+        if q["has_audio"] or not has_audio_track:
+            fmt = q["format_id"]
+        else:
+            fmt = f'{q["format_id"]}+bestaudio/{q["format_id"]}'
+        result.append({
+            "label": quality_label(short),
+            "resolution": f'{q["width"]}x{q["height"]}' if q["width"] else f'{q["height"]}p',
+            "format": fmt,
+            "size": q["size"],
+        })
+    return result, has_audio_track
+
+
+@app.get("/health")
+def health():
+    return "ok"
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.post("/api/info")
+def info():
+    url = (request.json or {}).get("url", "").strip()
+    if not INSTAGRAM_RE.match(url):
+        return jsonify(error="Lütfen geçerli bir Instagram linki girin."), 400
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
+            data = ydl.extract_info(url, download=False)
+    except yt_dlp.utils.DownloadError as e:
+        msg = str(e)
+        if "login" in msg.lower() or "cookie" in msg.lower() or "rate" in msg.lower():
+            msg = ("Instagram bu video için giriş istiyor. Proje klasörüne cookies.txt "
+                   "dosyası ekleyin (README'ye bakın).")
+        return jsonify(error=msg), 400
+
+    # Carousel (çoklu gönderi) ise her videoyu ayrı listele
+    entries = data.get("entries") or [data]
+    items = []
+    for i, e in enumerate(entries):
+        if not e:
+            continue
+        qualities, has_audio = build_qualities(e)
+        if not qualities:
+            continue  # fotoğraf vs.
+        items.append({
+            "index": i + 1 if data.get("entries") else None,
+            "title": e.get("title") or e.get("description", "")[:80] or "Instagram video",
+            "uploader": e.get("uploader") or e.get("channel") or "",
+            "thumbnail": e.get("thumbnail"),
+            "duration": e.get("duration"),
+            "webpage_url": e.get("webpage_url") or url,
+            "playlist_item": i + 1 if data.get("entries") else None,
+            "qualities": qualities,
+            "audio": has_audio,
+        })
+    if not items:
+        return jsonify(error="Bu gönderide indirilebilir video bulunamadı."), 404
+    return jsonify(items=items)
+
+
+@app.get("/api/download")
+def download():
+    url = request.args.get("url", "")
+    fmt = request.args.get("format", "bv*+ba/b")
+    item = request.args.get("item")
+    audio_only = request.args.get("audio") == "1"
+    if not INSTAGRAM_RE.match(url):
+        return jsonify(error="Geçersiz link"), 400
+    if not re.fullmatch(r"[\w\-+/*\[\]=<>.]+", fmt):
+        return jsonify(error="Geçersiz format"), 400
+
+    tmp = tempfile.mkdtemp(prefix="igdl_")
+    extra = {
+        "outtmpl": os.path.join(tmp, "%(uploader|instagram)s_%(id)s.%(ext)s"),
+        "format": "bestaudio/best" if audio_only else fmt,
+        "restrictfilenames": True,
+    }
+    if not audio_only:
+        extra["merge_output_format"] = "mp4"
+    if item:
+        extra["playlist_items"] = str(int(item))
+    else:
+        extra["noplaylist"] = True
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts(extra)) as ydl:
+            ydl.download([url])
+    except yt_dlp.utils.DownloadError as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return jsonify(error=str(e)), 400
+
+    files = [os.path.join(tmp, f) for f in os.listdir(tmp)]
+    if not files:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return jsonify(error="Dosya indirilemedi"), 500
+    path = max(files, key=os.path.getsize)
+
+    @after_this_request
+    def cleanup(response):
+        response.call_on_close(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        return response
+
+    return send_file(path, as_attachment=True, download_name=os.path.basename(path))
+
+
+if __name__ == "__main__":
+    # Yerelde: python app.py  |  Sunucuda: gunicorn (Dockerfile'a bakın)
+    port = int(os.environ.get("PORT", "5000"))
+    host = os.environ.get("HOST", "127.0.0.1")
+    url = f"http://127.0.0.1:{port}"
+    print(f"\n  Instagram İndirici çalışıyor ->  {url}")
+    print("  Bu pencereyi KAPATMAYIN. Kapatırsanız site de kapanır.\n")
+    if os.environ.get("NO_BROWSER") != "1":
+        import webbrowser
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()  # sunucu hazır olunca aç
+    try:
+        app.run(host=host, port=port, debug=False)
+    except OSError as e:
+        print(f"\n  HATA: {port} portu kullanılamıyor ({e}).")
+        print("  Program zaten açık olabilir -> tarayıcıda", url, "adresini deneyin.")
+        input("\n  Kapatmak için Enter'a basın...")

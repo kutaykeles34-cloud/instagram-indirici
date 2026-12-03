@@ -59,7 +59,48 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()              # ffmpeg otomatik gelir, a
 
 INSTAGRAM_RE = re.compile(r"^https?://([\w-]+\.)?(instagram\.com|instagr\.am)/", re.I)
 URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.I)
-MEDIA_RE = re.compile(r"/(?:[\w.]+/)?(p|reel|reels|tv)/([\w-]+)", re.I)
+MEDIA_RE = re.compile(r"/(?:(?!share/)[\w.]+/)?(p|reel|reels|tv)/([\w-]+)", re.I)
+SHORTCODE_IN_HTML_RE = re.compile(r"instagram\.com/(?:[\w.]+/)?(p|reel|reels|tv)/([\w-]{5,})", re.I)
+
+
+def resolve_share(url):
+    """instagram.com/share/... linkini gerçek gönderi linkine çevirir."""
+    import urllib.request
+    from urllib.parse import parse_qs, unquote, urlparse
+
+    uas = [
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0 Safari/537.36",
+    ]
+    opener = urllib.request.build_opener()
+    if os.path.isfile(COOKIE_FILE):
+        import http.cookiejar
+        jar = http.cookiejar.MozillaCookieJar(COOKIE_FILE)
+        try:
+            jar.load(ignore_discard=True, ignore_expires=True)
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        except Exception:
+            pass
+    for ua in uas:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept-Language": "tr,en;q=0.8"})
+            with opener.open(req, timeout=15) as resp:
+                final = resp.geturl()
+                body = resp.read(400_000).decode("utf-8", "ignore")
+        except Exception as e:  # noqa
+            app.logger.warning("share link çözülemedi (%s): %s", ua[:20], e)
+            continue
+        if "/share/" not in final and MEDIA_RE.search(urlparse(final).path):
+            return final
+        nxt = parse_qs(urlparse(final).query).get("next")  # giriş sayfasına düştüyse
+        if nxt and MEDIA_RE.search(unquote(nxt[0])):
+            return "https://www.instagram.com" + unquote(nxt[0])
+        m = SHORTCODE_IN_HTML_RE.search(body)  # sayfa içindeki og:url / canonical
+        if m:
+            return f"https://www.instagram.com/{m.group(1)}/{m.group(2)}/"
+    return None
 
 
 def normalize_url(raw):
@@ -73,18 +114,13 @@ def normalize_url(raw):
     if not INSTAGRAM_RE.match(raw):
         return None
 
-    # /share/ kısa linkleri gerçek gönderi linkine yönlendirir -> takip et
-    if "/share/" in raw:
-        try:
-            import urllib.request
-            from urllib.parse import parse_qs, unquote, urlparse
-            req = urllib.request.Request(raw, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                final = resp.geturl()
-            nxt = parse_qs(urlparse(final).query).get("next")  # giriş sayfasına düştüyse
-            raw = "https://www.instagram.com" + unquote(nxt[0]) if nxt else final
-        except Exception:
-            pass
+    # /share/ linkleri (telefon uygulaması bunları verir) gerçek video kodunu içermez,
+    # Instagram'ın yönlendirmesini takip edip gerçek linki bulmamız gerekir.
+    if re.search(r"/share/", raw, re.I):
+        resolved = resolve_share(raw)
+        if not resolved:
+            return raw  # çözülemedi, yt-dlp kendisi denesin
+        raw = resolved
 
     m = MEDIA_RE.search(raw.split("?")[0])
     if m:

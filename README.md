@@ -1,4 +1,6 @@
-# Instagram Video İndirici
+# Instagram & TikTok Video İndirici
+
+**TikTok:** Videolar TikTok'un kendi filigransız kaynağından indirilir (logo ve kapanış ekranı olmadan). Kısa linkler (vm.tiktok.com) desteklenir. Sadece herkese açık videolar.
 
 Instagram Reels / gönderi / IGTV linkini yapıştırın; video hangi kalitelerde
 yüklendiyse (4K, 2K, 1080p, 720p, 480p, 360p...) hepsi ayrı **İndir** butonu

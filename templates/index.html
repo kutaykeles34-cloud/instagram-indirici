@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Instagram Video İndirici</title>
+<title>Video İndirici</title>
 <style>
   :root{--bg:#0f0f14;--card:#1a1a23;--line:#2a2a36;--text:#f2f2f5;--muted:#9a9aab;
         --grad:linear-gradient(45deg,#feda75,#fa7e1e,#d62976,#962fbf,#4f5bd5)}
@@ -40,14 +40,14 @@
 </head>
 <body>
 <header>
-  <h1>Instagram Video İndirici</h1>
-  <p>Reels, gönderi ve IGTV videolarını yüklendiği en yüksek kalitede indir — 4K, 1080p, 720p, 360p</p>
+  <h1>Instagram & TikTok İndirici</h1>
+  <p>Instagram Reels ve TikTok videolarını en yüksek kalitede indir — TikTok videoları <b>filigransız</b></p>
 </header>
 
 <main>
   <div class="box">
     <form id="f">
-      <input id="url" type="text" inputmode="url" autocomplete="off" placeholder="Instagram linkini buraya yapıştır..." required>
+      <input id="url" type="text" inputmode="url" autocomplete="off" placeholder="Instagram veya TikTok linkini yapıştır..." required>
       <button type="button" class="btn-paste" id="paste">Yapıştır</button>
       <button class="btn-main" id="go">İndir</button>
     </form>
@@ -96,16 +96,16 @@ function render(items) {
     <div class="item">
       <img class="thumb" src="${esc(it.thumbnail)}" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">
       <div class="info">
-        <h3>${it.index ? "#"+it.index+" · " : ""}${esc(it.title)}</h3>
+        <h3>${it.platform==="tiktok" ? '<span class="badge" style="margin:0 6px 0 0;background:#111;border:1px solid #444">TikTok · Filigransız</span>' : ""}${it.index ? "#"+it.index+" · " : ""}${esc(it.title)}</h3>
         <div class="meta">${esc(it.uploader ? "@"+it.uploader : "")} ${it.duration ? " · "+fmtDur(it.duration) : ""}</div>
         ${it.qualities.map((q,i) => `
           <div class="q">
             <div><b>${esc(q.label)}</b>${i===0 ? '<span class="badge">En yüksek</span>' : ""}
-              <br><span>MP4 · ${esc(q.resolution)} ${q.size ? "· ~"+fmtSize(q.size) : ""}</span></div>
+              <br><span>MP4${q.codec ? " · "+esc(q.codec) : ""} · ${esc(q.resolution)} ${q.size ? "· ~"+fmtSize(q.size) : ""}</span></div>
             <a class="dl" href="${dlLink(it,{format:q.format})}">İndir ${esc(q.label)}</a>
           </div>`).join("")}
         ${it.audio ? `
-          <div class="q"><div><b>Sadece Ses</b><br><span>M4A</span></div>
+          <div class="q"><div><b>Sadece Ses</b><br><span>MP3 / M4A</span></div>
             <a class="dl audio" href="${dlLink(it,{audio:1})}">Sesi İndir</a></div>` : ""}
       </div>
     </div>`).join("");

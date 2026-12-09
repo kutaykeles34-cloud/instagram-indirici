@@ -33,6 +33,7 @@ if os.environ.get("IG_COOKIES") and not os.path.isfile(COOKIE_FILE):
 
 # Basit hız sınırı: aynı IP dakikada en fazla RATE_LIMIT istek (varsayılan 20)
 RATE_LIMIT = int(os.environ.get("RATE_LIMIT", "20"))
+DOWNLOAD_RATE_LIMIT = int(os.environ.get("DOWNLOAD_RATE_LIMIT", "40"))  # toplu indirme için
 _hits = defaultdict(deque)
 _hits_lock = threading.Lock()
 
@@ -47,11 +48,13 @@ def rate_limit():
     if not request.path.startswith("/api/"):
         return None
     now, ip = time.time(), client_ip()
+    is_dl = request.path.startswith("/api/download")
+    limit = DOWNLOAD_RATE_LIMIT if is_dl else RATE_LIMIT
     with _hits_lock:
-        q = _hits[ip]
+        q = _hits[(ip, is_dl)]
         while q and now - q[0] > 60:
             q.popleft()
-        if len(q) >= RATE_LIMIT:
+        if len(q) >= limit:
             return jsonify(error="Çok fazla istek gönderdiniz, lütfen 1 dakika sonra tekrar deneyin."), 429
         q.append(now)
     return None
@@ -60,6 +63,10 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()              # ffmpeg otomatik gelir, a
 INSTAGRAM_RE = re.compile(r"^https?://([\w-]+\.)?(instagram\.com|instagr\.am)/", re.I)
 URL_IN_TEXT_RE = re.compile(r"https?://\S+", re.I)
 TIKTOK_RE = re.compile(r"^https?://([\w-]+\.)?tiktok\.com/", re.I)
+
+
+TIKTOK_PROFILE_RE = re.compile(r"^https?://(?:www\.|m\.)?tiktok\.com/@([\w.\-]+)/?$", re.I)
+PROFILE_PAGE = 30
 
 
 def is_supported(url):
@@ -218,6 +225,61 @@ def build_qualities(entry):
     return result, has_audio_track
 
 
+def list_profile(url, start):
+    """TikTok hesabındaki videoları sayfa sayfa listeler (hızlı, video indirmeden)."""
+    opts = ydl_opts({
+        "extract_flat": True,
+        "playliststart": start,
+        "playlistend": start + PROFILE_PAGE,  # 1 fazlası: devamı var mı anlamak için
+    })
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        data = ydl.extract_info(url, download=False)
+    raw = [e for e in (data.get("entries") or []) if e]
+    has_more = len(raw) > PROFILE_PAGE
+    videos = []
+    for e in raw[:PROFILE_PAGE]:
+        link = e.get("url") or e.get("webpage_url") or ""
+        if "/photo/" in link:  # fotoğraf slaytları video değil
+            continue
+        thumbs = e.get("thumbnails") or []
+        cover = next((t["url"] for t in thumbs if t.get("id") == "cover"), None) \
+            or (thumbs[0]["url"] if thumbs else e.get("thumbnail"))
+        videos.append({
+            "id": e.get("id"),
+            "url": link,
+            "title": (e.get("title") or e.get("description") or "").strip()[:100],
+            "duration": e.get("duration"),
+            "thumbnail": cover,
+            "views": e.get("view_count"),
+        })
+    first = raw[0] if raw else {}
+    return {
+        "username": TIKTOK_PROFILE_RE.match(url).group(1),
+        "name": first.get("channel") or data.get("title") or "",
+        "videos": videos,
+        "next": start + PROFILE_PAGE if has_more else None,
+    }
+
+
+@app.post("/api/profile")
+def profile():
+    body = request.json or {}
+    url = normalize_url(body.get("url", ""))
+    start = max(1, int(body.get("start") or 1))
+    if not url or not TIKTOK_PROFILE_RE.match(url):
+        return jsonify(error="Geçerli bir TikTok hesap linki girin (örn. tiktok.com/@kullaniciadi)."), 400
+    try:
+        return jsonify(list_profile(url, start))
+    except yt_dlp.utils.DownloadError as e:
+        app.logger.warning("profil hatası %s: %s", url, e)
+        m = str(e).lower()
+        if "private" in m:
+            return jsonify(error="Bu hesap gizli. Sadece herkese açık hesaplar listelenebilir."), 400
+        if "not found" in m or "404" in m or "unable to extract" in m and "user" in m:
+            return jsonify(error="Hesap bulunamadı. Kullanıcı adını kontrol edin."), 400
+        return jsonify(error="TikTok şu an hesap listesini vermedi. Birkaç saniye sonra tekrar deneyin."), 400
+
+
 @app.get("/health")
 def health():
     return "ok"
@@ -233,6 +295,8 @@ def info():
     url = normalize_url((request.json or {}).get("url", ""))
     if not url:
         return jsonify(error="Lütfen geçerli bir Instagram veya TikTok linki girin."), 400
+    if TIKTOK_PROFILE_RE.match(url):
+        return jsonify(profile=True, url=url)
     try:
         with yt_dlp.YoutubeDL(ydl_opts()) as ydl:
             data = ydl.extract_info(url, download=False)
@@ -301,6 +365,22 @@ def download():
         return dl_error("Geçersiz link", 400)
     if not re.fullmatch(r"[\w\-+/*\[\]=<>.|]+", fmt):
         return dl_error("Geçersiz format", 400)
+
+    quality = request.args.get("quality")
+    if quality in ("best", "compat") and not audio_only:
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts({"noplaylist": True})) as ydl:
+                vinfo = ydl.extract_info(url, download=False)
+        except yt_dlp.utils.DownloadError as e:
+            app.logger.warning("toplu indirme bilgi hatası %s: %s", url, e)
+            return dl_error("Video bilgisi alınamadı.", 400)
+        quals, _ = build_qualities(vinfo)
+        if not quals:
+            return dl_error("Bu gönderide video yok.", 404)
+        pick = quals[0]
+        if quality == "compat":  # her cihazda oynayan H.264 seç
+            pick = next((q for q in quals if not q.get("codec")), quals[0])
+        fmt = pick["format"]
 
     tmp = tempfile.mkdtemp(prefix="igdl_")
     extra = {

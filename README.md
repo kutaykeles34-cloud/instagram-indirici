@@ -2,6 +2,8 @@
 
 **TikTok:** Videolar TikTok'un kendi filigransız kaynağından indirilir (logo ve kapanış ekranı olmadan). Kısa linkler (vm.tiktok.com) desteklenir. Sadece herkese açık videolar.
 
+**Toplu indirme (TikTok):** Hesap linkini yapıştır (tiktok.com/@kullaniciadi). Videolar listelenir; istediklerini ya da "Tümünü seç" ile hepsini seçip "Seçilenleri indir"e bas. Videolar sırayla iner. Tarayıcı "birden fazla dosya indirme" izni isterse "İzin ver" de.
+
 Instagram Reels / gönderi / IGTV linkini yapıştırın; video hangi kalitelerde
 yüklendiyse (4K, 2K, 1080p, 720p, 480p, 360p...) hepsi ayrı **İndir** butonu
 olarak listelenir. En yüksek kalite en üstte ve "En yüksek" etiketiyle gösterilir.

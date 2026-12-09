@@ -36,6 +36,33 @@
   .dl.audio{background:#2a2a36}
   .dl.busy{opacity:.6;pointer-events:none}
   footer{text-align:center;color:var(--muted);font-size:13px;padding:20px}
+  .hint{margin:10px 2px 0;color:var(--muted);font-size:13px}
+  .hint b{color:var(--text);font-weight:600}
+  /* Toplu indirme */
+  .bulk-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:22px 0 12px}
+  .bulk-head h3{margin:0;font-size:18px;overflow-wrap:anywhere}
+  .bulk-head span{color:var(--muted);font-size:14px}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px;border:1px solid var(--line);border-radius:12px;background:#14141b;position:sticky;top:8px;z-index:5}
+  .toolbar label{display:flex;align-items:center;gap:6px;font-size:14px;cursor:pointer;margin-right:auto}
+  input[type=checkbox]{flex:none;padding:0;width:18px;height:18px;margin:0;accent-color:#d62976;cursor:pointer}
+  .toolbar label{white-space:nowrap}
+  .toolbar select{padding:10px;border-radius:10px;border:1px solid var(--line);background:#0f0f14;color:var(--text);font-size:14px}
+  .btn-sm{padding:10px 14px;font-size:14px;border-radius:10px;background:#2a2a36;color:var(--text)}
+  .btn-sm.grad{background:var(--grad);color:#fff}
+  .prog{margin-top:10px;display:none}
+  .prog .bar{height:8px;border-radius:6px;background:#2a2a36;overflow:hidden}
+  .prog .bar i{display:block;height:100%;width:0;background:var(--grad);transition:width .3s}
+  .prog p{margin:6px 0 0;font-size:13px;color:var(--muted)}
+  .vgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:10px;margin-top:12px}
+  .vcard{position:relative;border-radius:10px;overflow:hidden;background:#000;border:2px solid transparent;cursor:pointer;aspect-ratio:9/16}
+  .vcard.sel{border-color:#d62976}
+  .vcard img{width:100%;height:100%;object-fit:cover;display:block}
+  .vcard .chk{position:absolute;top:6px;left:6px;width:20px;height:20px;accent-color:#d62976;pointer-events:none}
+  .vcard .dur{position:absolute;bottom:0;left:0;right:0;padding:16px 6px 5px;font-size:11px;background:linear-gradient(transparent,#000c);color:#fff;
+              white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .vcard .st{position:absolute;top:6px;right:6px;font-size:12px;padding:2px 6px;border-radius:6px;background:#000b;display:none}
+  .vcard .st.on{display:block}
+  .more{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}
 </style>
 </head>
 <body>
@@ -51,6 +78,7 @@
       <button type="button" class="btn-paste" id="paste">Yapıştır</button>
       <button class="btn-main" id="go">İndir</button>
     </form>
+    <p class="hint">İpucu: Bir TikTok hesabının <b>tüm videolarını toplu indirmek</b> için hesap linkini yapıştır, örn. <b>tiktok.com/@kullaniciadi</b></p>
     <div class="msg" id="msg"></div>
     <div class="loader" id="loader"></div>
     <div id="result"></div>
@@ -77,7 +105,7 @@ $("f").onsubmit = async e => {
                                          body: JSON.stringify({url: $("url").value})});
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "Bir hata oluştu");
-    render(d.items);
+    if (d.profile) await openProfile(d.url); else render(d.items);
   } catch (err) {
     $("msg").textContent = err.message; $("msg").style.display = "block";
   } finally {
@@ -115,6 +143,150 @@ function render(items) {
     const t = a.textContent; a.textContent = "Hazırlanıyor..."; a.classList.add("busy");
     setTimeout(() => { a.textContent = t; a.classList.remove("busy"); }, 8000);
   }));
+}
+
+/* ---------------- TOPLU İNDİRME (TikTok hesabı) ---------------- */
+const B = {url:null, videos:[], next:null, running:false, stop:false};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function fetchPage(start) {
+  const r = await fetch("/api/profile", {method:"POST", headers:{"Content-Type":"application/json"},
+                                        body: JSON.stringify({url: B.url, start})});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || "Hesap listelenemedi");
+  return d;
+}
+
+async function openProfile(url) {
+  Object.assign(B, {url, videos:[], next:null, running:false, stop:false});
+  const d = await fetchPage(1);
+  B.next = d.next;
+  $("result").innerHTML = `
+    <div class="bulk-head"><h3>@${esc(d.username)}${d.name && d.name!==d.username ? " · "+esc(d.name) : ""}</h3><span id="bcount"></span></div>
+    <div class="toolbar">
+      <label><input type="checkbox" id="ball"> Tümünü seç</label>
+      <select id="bq" title="Kalite">
+        <option value="best">En yüksek kalite</option>
+        <option value="compat">Her cihazda oynar (H.264)</option>
+      </select>
+      <button class="btn-sm grad" id="bgo">Seçilenleri indir (0)</button>
+      <button class="btn-sm" id="bstop" style="display:none">Durdur</button>
+    </div>
+    <div class="prog" id="bprog"><div class="bar"><i id="bbar"></i></div><p id="btxt"></p></div>
+    <div class="vgrid" id="bgrid"></div>
+    <div class="more"><button class="btn-sm" id="bmore">Daha fazla yükle</button>
+      <button class="btn-sm" id="ballpages">Hesaptaki tüm videoları yükle</button></div>`;
+  addVideos(d.videos);
+  $("ball").onchange = e => { B.videos.forEach(v => v.sel = e.target.checked && v.status !== "ok"); paint(); };
+  $("bgo").onclick = runBulk;
+  $("bstop").onclick = () => { B.stop = true; $("bstop").textContent = "Durduruluyor..."; };
+  $("bmore").onclick = () => loadMore(false);
+  $("ballpages").onclick = () => loadMore(true);
+  updateMore();
+}
+
+function addVideos(list) {
+  const grid = $("bgrid");
+  for (const v of list) {
+    if (B.videos.some(x => x.id === v.id)) continue;
+    v.sel = $("ball") ? $("ball").checked : false; v.status = "";
+    B.videos.push(v);
+    const el = document.createElement("div");
+    el.className = "vcard"; el.dataset.id = v.id; el.title = v.title || "";
+    el.innerHTML = `<img src="${esc(v.thumbnail)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.style.visibility='hidden'">
+      <input type="checkbox" class="chk" tabindex="-1"><span class="st"></span>
+      <div class="dur">${v.duration ? fmtDur(v.duration)+" · " : ""}${esc(v.title || "")}</div>`;
+    el.onclick = () => { if (B.running) return; v.sel = !v.sel; paint(); };
+    grid.appendChild(el); v.el = el;
+  }
+  paint();
+}
+
+function paint() {
+  let n = 0;
+  for (const v of B.videos) {
+    v.el.classList.toggle("sel", !!v.sel);
+    v.el.querySelector(".chk").checked = !!v.sel;
+    const st = v.el.querySelector(".st");
+    const map = {ok:"✅", fail:"❌", busy:"⏳"};
+    st.textContent = map[v.status] || ""; st.classList.toggle("on", !!map[v.status]);
+    if (v.sel) n++;
+  }
+  $("bgo").textContent = `Seçilenleri indir (${n})`;
+  $("bgo").disabled = B.running || n === 0;
+  $("bcount").textContent = `${B.videos.length} video yüklendi${B.next ? "" : " (hepsi)"}`;
+}
+
+function updateMore() {
+  const show = !!B.next && !B.running;
+  $("bmore").style.display = $("ballpages").style.display = show ? "" : "none";
+}
+
+async function loadMore(all) {
+  $("bmore").disabled = $("ballpages").disabled = true;
+  try {
+    do {
+      $("ballpages").textContent = all ? `Yükleniyor... (${B.videos.length})` : "Hesaptaki tüm videoları yükle";
+      const d = await fetchPage(B.next);
+      B.next = d.next; addVideos(d.videos);
+      if (all && B.next) await sleep(800);
+    } while (all && B.next);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    $("bmore").disabled = $("ballpages").disabled = false;
+    $("ballpages").textContent = "Hesaptaki tüm videoları yükle";
+    updateMore();
+  }
+}
+
+function saveBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+async function downloadOne(v, quality) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const p = new URLSearchParams({url: v.url, quality});
+    const r = await fetch("/api/download?" + p);
+    if (r.status === 429) { $("btxt").textContent = "Çok hızlı gidildi, 30 sn bekleniyor..."; await sleep(30000); continue; }
+    const type = r.headers.get("Content-Type") || "";
+    if (r.ok && !type.includes("text/html")) {
+      const cd = r.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+      saveBlob(await r.blob(), m ? decodeURIComponent(m[1]) : `tiktok_${v.id}.mp4`);
+      return true;
+    }
+    await sleep(2000);
+  }
+  return false;
+}
+
+async function runBulk() {
+  const queue = B.videos.filter(v => v.sel);
+  if (!queue.length) return;
+  const quality = $("bq").value;
+  Object.assign(B, {running:true, stop:false});
+  $("bstop").style.display = ""; $("bstop").textContent = "Durdur";
+  $("bq").disabled = $("ball").disabled = true; $("bprog").style.display = "block"; updateMore(); paint();
+  let ok = 0, fail = 0;
+  for (let i = 0; i < queue.length && !B.stop; i++) {
+    const v = queue[i];
+    v.status = "busy"; paint();
+    $("btxt").textContent = `${i+1} / ${queue.length} indiriliyor... (${ok} tamam${fail ? ", "+fail+" hatalı" : ""})`;
+    let good = false;
+    try { good = await downloadOne(v, quality); } catch { good = false; }
+    v.status = good ? "ok" : "fail"; if (good) { ok++; v.sel = false; } else fail++;
+    $("bbar").style.width = ((i+1) / queue.length * 100) + "%";
+    paint();
+    await sleep(1200); // TikTok'u yormamak için kısa ara
+  }
+  B.running = false;
+  $("bstop").style.display = "none"; $("bq").disabled = $("ball").disabled = false; updateMore(); paint();
+  $("btxt").textContent = (B.stop ? "Durduruldu. " : "Bitti! ") + `${ok} video indirildi` +
+    (fail ? `, ${fail} video indirilemedi (❌ olanlar seçili kaldı, tekrar deneyebilirsin).` : ".");
 }
 </script>
 </body>
